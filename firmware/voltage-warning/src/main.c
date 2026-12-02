@@ -159,9 +159,15 @@ int main(void)
 #endif
 
     while (1) {
-        uint32_t now = HAL_GetTick();
+        /* Read all sample fields before the ADC ISR can publish another sample. */
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
         uint32_t local_count = adc_samples;
         uint32_t raw = (uint32_t)adc_raw;
+        uint32_t local_adc_tick = adc_last_tick;
+        __set_PRIMASK(primask);
+
+        uint32_t now = HAL_GetTick();
         uint32_t millivolts = (raw * 3300U + 2047U) / 4095U;
         WarningState state;
 
@@ -219,7 +225,7 @@ int main(void)
            A frozen main loop or broken ADC sampling will eventually reset. */
         if ((uint32_t)(now - last_watchdog_ms) >= WDG_REFRESH_MS) {
             if ((local_count != samples_at_previous_refresh) &&
-                ((uint32_t)(now - adc_last_tick) < 50U)) {
+                ((uint32_t)(now - local_adc_tick) < 50U)) {
                 (void)HAL_IWDG_Refresh(&hiwdg);
             }
             samples_at_previous_refresh = local_count;
@@ -443,7 +449,17 @@ void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *htim)
 
 static void Fatal_Error(void)
 {
+    GPIO_InitTypeDef io = {0};
     __disable_irq();
+    /* Clock setup can fail before GPIO_Init_All runs. */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    HAL_GPIO_WritePin(LED_PORT, LED_PIN, GPIO_PIN_RESET);
+    io.Pin = LED_PIN;
+    io.Mode = GPIO_MODE_OUTPUT_PP;
+    io.Pull = GPIO_NOPULL;
+    io.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(LED_PORT, &io);
+
     /* Fatal startup/config error: flash PA5 as a rough indication. */
     while (1) {
         LED_PORT->BSRR = (uint32_t)LED_PIN;
